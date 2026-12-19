@@ -7,6 +7,7 @@ import android.util.Log
 import androidx.health.services.client.HealthServices
 import androidx.health.services.client.data.DataType
 import androidx.health.services.client.data.PassiveListenerConfig
+import androidx.wear.tiles.TileService
 import androidx.wear.watchface.complications.datasource.ComplicationDataSourceUpdateRequester
 
 /** Saved score + Health Services registration, shared by the activity, listener and boot receiver. */
@@ -50,6 +51,8 @@ object Energy {
             ComplicationDataSourceUpdateRequester
                 .create(ctx, ComponentName(ctx, EnergyComplicationService::class.java))
                 .requestUpdateAll()
+            TileService.getUpdater(ctx).requestUpdate(EnergyTileService::class.java)
+            TileService.getUpdater(ctx).requestUpdate(EnergySmallTileService::class.java)
         }
     }
 

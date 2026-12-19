@@ -56,6 +56,38 @@
                 android:value="900" />
         </service>
 
+        <service
+            android:name=".EnergyTileService"
+            android:exported="true"
+            android:icon="@android:drawable/ic_lock_idle_charging"
+            android:label="Energy"
+            android:permission="com.google.android.wearable.permission.BIND_TILE_PROVIDER">
+            <intent-filter>
+                <action android:name="androidx.wear.tiles.action.BIND_TILE_PROVIDER" />
+            </intent-filter>
+            <meta-data
+                android:name="androidx.wear.tiles.PREVIEW"
+                android:resource="@drawable/tile_preview" />
+        </service>
+
+        <service
+            android:name=".EnergySmallTileService"
+            android:exported="true"
+            android:icon="@android:drawable/ic_lock_idle_charging"
+            android:label="Energy"
+            android:permission="com.google.android.wearable.permission.BIND_TILE_PROVIDER">
+            <intent-filter>
+                <action android:name="androidx.wear.tiles.action.BIND_TILE_PROVIDER" />
+            </intent-filter>
+            <meta-data
+                android:name="androidx.wear.tiles.PREVIEW"
+                android:resource="@drawable/tile_preview_2x1" />
+            <!-- Samsung only: makes it a small card that can sit next to others; other watches ignore it -->
+            <meta-data
+                android:name="com.samsung.android.wearable.tiles.LAYOUT_TYPE"
+                android:value="2x1" />
+        </service>
+
         <receiver android:name=".BootReceiver" android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
