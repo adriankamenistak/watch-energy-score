@@ -31,5 +31,7 @@ dependencies {
     implementation(fileTree("libs") { include("*.aar") }) // Samsung Health Sensor SDK (download needs a Samsung login)
     implementation("androidx.health:health-services-client:1.1.0-alpha05")
     implementation("androidx.wear.watchface:watchface-complications-data-source-ktx:1.2.1")
+    implementation("androidx.wear.tiles:tiles:1.5.0")
+    implementation("androidx.wear.protolayout:protolayout:1.3.0")
     implementation("com.google.guava:guava:33.3.1-android") // ListenableFuture from Health Services
 }
