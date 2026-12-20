@@ -33,11 +33,11 @@ object EnergyModel {
     // shortcut: fixed max HR (no age setting), add an age input if drain feels off.
     const val MAX_HR = 190.0
     private const val MAX_GAP_MS = 30 * 60_000L      // longer gap = watch off wrist, change nothing
-    private const val STRESS_FRESH_MS = 15 * 60_000L // older stress is ignored, heart-rate rules take over
+    private const val STRESS_FRESH_MS = 35 * 60_000L // older stress is ignored; Android delays the 15-min sensor cycle to ~25, at worst ~30 min
     const val ACTIVITY = 0.3                         // Firstbeat: >30% of max effort = physical activity, not stress
 
-    /** Apply one heart-rate sample. Samples must be fed oldest first. */
-    fun step(s: EnergyState, hr: Double, timeMs: Long): EnergyState {
+    /** Apply one heart-rate sample. Samples must be fed oldest first. [caffeineMg] = caffeine still in the body then. */
+    fun step(s: EnergyState, hr: Double, timeMs: Long, caffeineMg: Double = 0.0): EnergyState {
         if (hr <= 0 || timeMs <= s.lastSampleMs) return s
         val gap = timeMs - s.lastSampleMs
         if (s.lastSampleMs == 0L || gap > MAX_GAP_MS) return s.copy(lastSampleMs = timeMs)
@@ -46,6 +46,7 @@ object EnergyModel {
         val rest = learnRestingHr(s.restingHr, hr, s.asleep, hours)
         val i = intensity(hr, rest)
         val stressFresh = s.stress >= 0 && abs(timeMs - s.stressMs) <= STRESS_FRESH_MS
+        val recovery = Caffeine.recovery(caffeineMg)
         val score = when {
             i >= ACTIVITY -> s.score - activityDrain(i) * hours
             stressFresh -> {
@@ -54,20 +55,20 @@ object EnergyModel {
                 // Garmin: rest while awake charges far less than sleep ("sleep pressure").
                 // Drain curve tuned so an ordinary day runs ~90 → 20–30, like typical Garmin days:
                 // stress 40 ≈ 2/h, 75 ≈ 5/h, 100 = 9/h (Firstbeat's patent 2:1 recover:stress ratio is only illustrative).
-                val charged = charge(s.score, (if (s.asleep) 0.25 else 0.06) * relax, hours)
+                val charged = charge(s.score, (if (s.asleep) 0.25 else 0.06) * relax * recovery, hours)
                 charged - (if (relax > 0) 0.0 else 1.0 + 8.0 * tension.pow(1.5)) * hours
             }
             // Heart-rate-only fallback.
-            s.asleep -> charge(s.score, 0.25 * (1 - 3 * i).coerceIn(0.0, 1.0), hours)
-            i < 0.03 -> charge(s.score, 0.08, hours)
+            s.asleep -> charge(s.score, 0.25 * (1 - 3 * i).coerceIn(0.0, 1.0) * recovery, hours)
+            i < 0.03 -> charge(s.score, 0.08 * recovery, hours)
             else -> s.score - activityDrain(i) * hours
         }
         return s.copy(score = score.coerceIn(0.0, 100.0), lastSampleMs = timeMs, restingHr = rest)
     }
 
-    /** Apply one window of clean beats ending at [endMs] to update stress (0–100). */
-    fun hrv(s: EnergyState, rr: List<Int>, endMs: Long): EnergyState {
-        val f = Hrv.features(rr) ?: return s
+    /** Apply one window of clean beat segments ending at [endMs] to update stress (0–100). */
+    fun hrv(s: EnergyState, segments: List<List<Int>>, endMs: Long): EnergyState {
+        val f = Hrv.windowFeatures(segments) ?: return s
         if (intensity(f.hr, s.restingHr) >= ACTIVITY) return s.copy(stress = -1.0) // exercising: no stress score
 
         // Learn the personal range by time, so it adapts at the same speed whatever the window length.

@@ -50,6 +50,11 @@ class EnergyModelTest {
         assertTrue(awake(80.0) < 50, "stressed ${awake(80.0)}")
     }
 
+    @Test fun stressLastsUntilADelayedSensorRun() {
+        val s = base.copy(score = 60.0, stress = 90.0, stressMs = base.lastSampleMs - 29 * min)
+        assertTrue(run(s, 62.0, 1).score < run(base.copy(score = 60.0), 62.0, 1).score)
+    }
+
     @Test fun staleStressFallsBackToHeartRate() {
         val old = base.copy(score = 60.0, stress = 90.0, stressMs = base.lastSampleMs - 60 * min)
         assertEquals(run(base.copy(score = 60.0), 62.0, 60).score, run(old, 62.0, 60).score)

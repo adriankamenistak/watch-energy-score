@@ -41,18 +41,28 @@ class HrvTest {
         assertNull(Hrv.features(synthBeats(1000.0, 40.0, 40.0, 30)))
     }
 
-    @Test fun windowsBreakOnBadBeatsAndCutEvery3Minutes() {
+    @Test fun windowsSplitSegmentsAndCutEvery3Minutes() {
         val w = BeatWindows()
-        val good = List(400) { 1000 to true }               // 400 s of clean beats
-        val bad = listOf(2300 to false, 456 to false)
-        val out = w.add(good + bad + List(70) { 1000 to true } + listOf(1500 to true), 10_000_000L)
-        // 400 s → two 3-min windows, the 40 s left is too short when bad beats cut it; 70 s cut by the 50% jump.
-        assertEquals(listOf(180, 180, 70), out.map { it.first.size })
+        val beats = List(100) { 1000 to true } + listOf(2300 to false) + List(77) { 1000 to true } + listOf(1500 to true) +
+            List(200) { 1000 to true }
+        val out = w.add(beats, 10_000_000L)
+        // Window 1 (0–180 s): 100 beats, cut by the bad beat, then 77 cut by the 50% jump. Window 2 is the next 180 s.
+        assertEquals(listOf(listOf(100, 77), listOf(180)), out.map { win -> win.first.map { it.size } })
         assertEquals(out[0].second + 180_000, out[1].second)
     }
 
+    @Test fun gappyBeatsGiveTheSameStressAsCleanOnes() {
+        val beats = synthBeats(860.0, 25.0, 30.0, 180)
+        // Real watch data: ~1 in 3 beats flagged invalid, never a clean minute.
+        val gappy = beats.chunked(6).map { it.take(4) }
+        val clean = EnergyModel.hrv(EnergyState(restingHr = 55.0), listOf(beats.take(100)), t).stress
+        val fromGaps = EnergyModel.hrv(EnergyState(restingHr = 55.0), gappy, t).stress
+        assertTrue(fromGaps >= 0 && abs(fromGaps - clean) <= 15, "gappy $fromGaps clean $clean")
+        assertNull(Hrv.windowFeatures(beats.chunked(10).map { it.take(1) })) // single beats have no neighbours
+    }
+
     private fun stressOf(meanMs: Double, hf: Double, lf: Double, seconds: Int, resp: Double = 0.25) =
-        EnergyModel.hrv(EnergyState(restingHr = 55.0), synthBeats(meanMs, hf, lf, seconds, resp), t).stress
+        EnergyModel.hrv(EnergyState(restingHr = 55.0), listOf(synthBeats(meanMs, hf, lf, seconds, resp)), t).stress
 
     @Test fun highHrLowHrvMeansStressInBothTiers() {
         for (sec in listOf(90, 300)) {
@@ -81,7 +91,7 @@ class HrvTest {
         fun block(minutes: Int, mean: Double, hf: Double, lf: Double, resp: Double = 0.25) {
             repeat(minutes / 3) {
                 val beats = synthBeats(mean, hf, lf, 180, resp, clock); clock += 180
-                s = EnergyModel.hrv(s, beats, s.lastSampleMs + 180_000)
+                s = EnergyModel.hrv(s, listOf(beats), s.lastSampleMs + 180_000)
                 if (it % 40 == 0) println("block mean=$mean stress=${"%.0f".format(s.stress)} score=${"%.1f".format(s.score)}")
                 for (m in 1..3) s = EnergyModel.step(s, 60_000 / mean, s.lastSampleMs + 60_000)
             }
