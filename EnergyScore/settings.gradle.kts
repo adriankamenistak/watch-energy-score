@@ -13,4 +13,4 @@ dependencyResolutionManagement {
     }
 }
 rootProject.name = "EnergyScore"
-include(":model", ":app")
+include(":model", ":app", ":tasks")
