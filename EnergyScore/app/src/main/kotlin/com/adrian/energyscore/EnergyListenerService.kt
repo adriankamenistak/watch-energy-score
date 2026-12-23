@@ -17,7 +17,10 @@ class EnergyListenerService : PassiveListenerService() {
         val samples = dataPoints.getData(DataType.HEART_RATE_BPM)
             .map { it.getTimeInstant(boot).toEpochMilli() to it.value }
             .sortedBy { it.first }
-        Energy.update(this) { start -> samples.fold(start) { s, (t, hr) -> EnergyModel.step(s, hr, t) } }
+        val doses = Energy.doses(this)
+        Energy.update(this) { start ->
+            samples.fold(start) { s, (t, hr) -> EnergyModel.step(s, hr, t, Caffeine.activeMg(doses, t)) }
+        }
     }
 
     override fun onUserActivityInfoReceived(info: UserActivityInfo) {

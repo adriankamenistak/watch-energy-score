@@ -59,6 +59,12 @@ object Energy {
     /** Load, change, save as one step: the sensor service and the passive listener write from different threads. */
     @Synchronized fun update(ctx: Context, change: (EnergyState) -> EnergyState) = save(ctx, change(load(ctx)))
 
+    fun doses(ctx: Context): List<Dose> =
+        Caffeine.decode(ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString("caffeine", "")!!)
+
+    fun saveDoses(ctx: Context, doses: List<Dose>) =
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString("caffeine", Caffeine.encode(doses)).apply()
+
     fun register(ctx: Context) {
         ctx.startForegroundService(Intent(ctx, EnergySensorService::class.java))
         val config = PassiveListenerConfig.builder()

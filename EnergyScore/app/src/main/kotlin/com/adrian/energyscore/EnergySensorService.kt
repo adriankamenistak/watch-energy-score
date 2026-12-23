@@ -1,8 +1,10 @@
 package com.adrian.energyscore
 
+import android.app.AlarmManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.app.Service
 import android.content.Intent
 import android.content.pm.ServiceInfo
@@ -16,14 +18,17 @@ import com.samsung.android.service.health.tracking.data.HealthTrackerType
 import com.samsung.android.service.health.tracking.data.ValueKey
 
 /**
- * Keeps Samsung's continuous heart-rate tracker (1 Hz + beat-to-beat intervals) running.
- * With the screen off the sensor hub batches ~10 min of data without waking the CPU.
+ * Runs Samsung's continuous heart-rate tracker (1 Hz + beat-to-beat intervals) for 4 min of every 15,
+ * enough for one 3-min stress window per cycle; running it nonstop cost ~13% battery overnight.
+ * The passive Health Services listener still feeds heart rate in between.
  */
 class EnergySensorService : Service() {
     private var tracking: HealthTrackingService? = null
     private var tracker: HealthTracker? = null
     private val windows = BeatWindows()
     private var lastCallMs = 0L
+    private var on = false
+    private var onSinceMs = 0L
 
     override fun onBind(intent: Intent?) = null
 
@@ -41,8 +46,7 @@ class EnergySensorService : Service() {
         tracking = HealthTrackingService(object : ConnectionListener {
             override fun onConnectionSuccess() {
                 tracker = tracking?.getHealthTracker(HealthTrackerType.HEART_RATE_CONTINUOUS)
-                tracker?.setEventListener(listener)
-                Log.i(TAG, "continuous HR + IBI tracking started")
+                startTracking()
             }
             override fun onConnectionEnded() {}
             override fun onConnectionFailed(e: HealthTrackerException) {
@@ -53,7 +57,40 @@ class EnergySensorService : Service() {
         }, this).also { it.connectService() }
     }
 
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int) = START_STICKY
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.action) {
+            START -> startTracking()
+            STOP -> stopTracking()
+        }
+        return START_STICKY
+    }
+
+    private fun startTracking() {
+        val t = tracker ?: return
+        if (on) return
+        windows.reset() // beats from the last cycle are 11 min old: never join them
+        t.setEventListener(listener)
+        on = true
+        onSinceMs = System.currentTimeMillis()
+        // Inexact + allow-while-idle: no exact-alarm permission needed; a late stop only means a longer run.
+        alarm(STOP, onSinceMs + ON_MS)
+        alarm(START, onSinceMs + CYCLE_MS)
+        Log.i(TAG, "tracking on")
+    }
+
+    /** Flush first so the batch held by the sensor hub arrives, then unset in onFlushCompleted. */
+    private fun stopTracking() {
+        if (!on) return
+        on = false
+        if (tracker?.flush() != true) tracker?.unsetEventListener()
+        Log.i(TAG, "tracking off")
+    }
+
+    private fun alarm(action: String, atMs: Long) {
+        val pi = PendingIntent.getService(this, action.hashCode(), Intent(this, EnergySensorService::class.java).setAction(action),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        getSystemService(AlarmManager::class.java).setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, atMs, pi)
+    }
 
     private val listener = object : HealthTracker.TrackerEventListener {
         override fun onDataReceived(points: List<DataPoint>) {
@@ -71,21 +108,24 @@ class EnergySensorService : Service() {
             val ready = windows.add(beats, now)
             if (sorted.size > 1) Log.i(TAG, "batch: ${sorted.size} points, ${beats.size} beats, ${beats.count { it.second }} valid")
 
+            val doses = Energy.doses(this@EnergySensorService)
             Energy.update(this@EnergySensorService) { start ->
                 var s = start
-                for ((rr, end) in ready) {
-                    s = EnergyModel.hrv(s, rr, end)
-                    Log.i(TAG, "window ${rr.sum() / 1000}s hr=${60_000 / rr.average().toInt()} stress=${s.stress.toInt()}")
+                for ((segs, end) in ready) {
+                    s = EnergyModel.hrv(s, segs, end)
+                    Log.i(TAG, "window ${segs.size} segments, ${segs.sumOf { it.size }} beats, stress=${s.stress.toInt()}")
                 }
                 for (p in sorted) {
                     val hr = p.getValue(ValueKey.HeartRateSet.HEART_RATE) ?: 0
                     val hrStatus = p.getValue(ValueKey.HeartRateSet.HEART_RATE_STATUS) ?: 0
-                    if (hrStatus == 1) s = EnergyModel.step(s, hr.toDouble(), p.timestamp) // 1 = valid reading
+                    if (hrStatus == 1) s = EnergyModel.step(s, hr.toDouble(), p.timestamp, Caffeine.activeMg(doses, p.timestamp)) // 1 = valid reading
                 }
                 s
             }
+            // Backup for a stop alarm that Doze delayed: this call already woke the CPU.
+            if (on && System.currentTimeMillis() - onSinceMs >= ON_MS) stopTracking()
         }
-        override fun onFlushCompleted() {}
+        override fun onFlushCompleted() { if (!on) tracker?.unsetEventListener() }
         override fun onError(error: HealthTracker.TrackerError) { Log.e(TAG, "tracker error: $error") }
     }
 
@@ -95,5 +135,11 @@ class EnergySensorService : Service() {
         super.onDestroy()
     }
 
-    private companion object { const val TAG = "Energy" }
+    private companion object {
+        const val TAG = "Energy"
+        const val START = "start"
+        const val STOP = "stop"
+        const val ON_MS = 4 * 60_000L
+        const val CYCLE_MS = 15 * 60_000L
+    }
 }

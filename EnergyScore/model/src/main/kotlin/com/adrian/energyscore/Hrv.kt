@@ -25,6 +25,21 @@ object Hrv {
     /** Valid beat range: anything outside is a sensor artifact. */
     fun plausible(ibi: Int) = ibi in 300..2000
 
+    // The watch flags many beats invalid even at rest, so unbroken minutes are rare:
+    // RMSSD only needs neighbouring clean pairs, which survive gaps.
+    const val MIN_BEATS = 40
+    const val MIN_PAIRS = 30
+
+    /** Features of a window made of unbroken [segments]: spectra from the longest one if it is long enough, else gap-tolerant RMSSD. */
+    fun windowFeatures(segments: List<List<Int>>): HrvFeatures? {
+        val longest = segments.maxByOrNull { it.sum() } ?: return null
+        if (longest.sum() / 1000.0 >= SPECTRAL_SECONDS) return features(longest)
+        val beats = segments.flatten()
+        val diffs = segments.flatMap { seg -> seg.zipWithNext { a, b -> (b - a).toDouble() } }
+        if (beats.size < MIN_BEATS || diffs.size < MIN_PAIRS) return null
+        return HrvFeatures(60_000.0 / beats.average(), sqrt(diffs.sumOf { it * it } / diffs.size), null, null, null, beats.sum() / 1000.0)
+    }
+
     fun features(rr: List<Int>): HrvFeatures? {
         val seconds = rr.sum() / 1000.0
         if (seconds < MIN_SECONDS || rr.size < 40) return null
@@ -72,29 +87,32 @@ object Hrv {
 }
 
 /**
- * Cuts a beat stream into unbroken windows of clean beats (~3 min, like Garmin's stress cadence).
- * An invalid beat, an implausible value or a >20% jump ends the current run: spectra need continuous timing.
+ * Cuts a beat stream into ~3-min windows (Garmin's stress cadence), each a list of unbroken segments of clean beats.
+ * An invalid beat, an implausible value or a >20% jump ends a segment: beats on either side are not neighbours.
  */
-class BeatWindows(private val windowMs: Int = 180_000, private val minMs: Int = 60_000) {
+class BeatWindows(private val windowMs: Long = 180_000) {
+    private val segments = ArrayList<List<Int>>()
     private val run = ArrayList<Int>()
+    private var startMs = -1L
 
-    fun reset() = run.clear()
+    fun reset() { segments.clear(); run.clear(); startMs = -1 }
 
-    /** [beats] = (interval ms, sensor says valid), oldest first, the last one ending at [endMs]. Returns (window, its end time). */
-    fun add(beats: List<Pair<Int, Boolean>>, endMs: Long): List<Pair<List<Int>, Long>> {
-        val out = ArrayList<Pair<List<Int>, Long>>()
+    /** [beats] = (interval ms, sensor says valid), oldest first, the last one ending at [endMs]. Returns (segments, window end time). */
+    fun add(beats: List<Pair<Int, Boolean>>, endMs: Long): List<Pair<List<List<Int>>, Long>> {
+        val out = ArrayList<Pair<List<List<Int>>, Long>>()
         var t = endMs - beats.sumOf { it.first.toLong() }
-        fun flush(end: Long) { if (run.sum() >= minMs) out += run.toList() to end; run.clear() }
+        fun cut() { if (run.size > 1) segments += run.toList(); run.clear() }
         for ((ibi, valid) in beats) {
+            if (startMs < 0) startMs = t
             t += ibi
             val ok = valid && Hrv.plausible(ibi)
-            if (!ok || (run.isNotEmpty() && kotlin.math.abs(ibi - run.last()) > 0.2 * run.last())) {
-                flush(t - ibi) // the run ended before this beat
-                if (ok) run += ibi
-                continue
+            if (!ok || (run.isNotEmpty() && kotlin.math.abs(ibi - run.last()) > 0.2 * run.last())) cut()
+            if (ok) run += ibi
+            if (t - startMs >= windowMs) {
+                cut()
+                if (segments.isNotEmpty()) out += segments.toList() to t
+                segments.clear(); startMs = t
             }
-            run += ibi
-            if (run.sum() >= windowMs) flush(t)
         }
         return out
     }
